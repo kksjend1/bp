@@ -2,9 +2,12 @@
 
 Lightweight on-device HTTP server + browser UI to live-plot:
 
-- **Plot 1**: `carControl.actuators.accel` (a_target)
-- **Plot 2**: `carOutput.customController.p/i/f` (custom wrapper PID)
-- **Plot 3**: `controlsState.upAccelCmd/uiAccelCmd/ufAccelCmd`
+- **Numeric display**: `carState.vEgo` vs `carState.vCruise`
+- **Plot 1**: `carOutput.customController.p/i/f` (custom wrapper PID)
+- **Plot 2**: `controlsState.upAccelCmd/uiAccelCmd/ufAccelCmd`
+- **Plot 3**: `carOutput.customController.stockCmd` (`stockAccCmd`)
+
+Both plot y-axes are fixed to `[-3.5, 3.5]`.
 
 ## Run (on device)
 

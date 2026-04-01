@@ -43,7 +43,7 @@ STORE = SampleStore(maxlen=60 * 60)
 
 
 def sampler_loop(sample_hz: float):
-  sm = messaging.SubMaster(["carControl", "carOutput", "controlsState"])
+  sm = messaging.SubMaster(["carControl", "carOutput", "controlsState", "carState"])
   dt = 1.0 / sample_hz
   last_t = 0.0
   while True:
@@ -56,6 +56,7 @@ def sampler_loop(sample_hz: float):
     cc = sm["carControl"]
     co = sm["carOutput"]
     cs = sm["controlsState"]
+    car_state = sm["carState"]
     custom = co.customController
 
     STORE.add({
@@ -65,9 +66,12 @@ def sampler_loop(sample_hz: float):
       "customP": float(custom.p),
       "customI": float(custom.i),
       "customF": float(custom.f),
+      "stockAccCmd": float(custom.stockCmd),
       "ctrlP": float(cs.upAccelCmd),
       "ctrlI": float(cs.uiAccelCmd),
       "ctrlF": float(cs.ufAccelCmd),
+      "vEgo": float(car_state.vEgo) * 3.6,
+      "vCruise": float(car_state.vCruise),
     })
 
 
