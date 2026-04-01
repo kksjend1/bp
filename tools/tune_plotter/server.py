@@ -43,7 +43,7 @@ STORE = SampleStore(maxlen=60 * 60)
 
 
 def sampler_loop(sample_hz: float):
-  sm = messaging.SubMaster(["carControl", "carOutput", "controlsState", "carState"])
+  sm = messaging.SubMaster(["controlsState", "carState", "longitudinalPlan"])
   dt = 1.0 / sample_hz
   last_t = 0.0
   while True:
@@ -53,25 +53,39 @@ def sampler_loop(sample_hz: float):
       continue
     last_t = now
 
-    cc = sm["carControl"]
-    co = sm["carOutput"]
     cs = sm["controlsState"]
     car_state = sm["carState"]
-    custom = co.customController
+    long_plan = sm["longitudinalPlan"]
+
+    lat_source = "none"
+    lat_p = 0.0
+    lat_i = 0.0
+    lat_f = 0.0
+    if cs.lateralControlState.which() == "pidState":
+      lat_source = "pidState"
+      lat_p = float(cs.lateralControlState.pidState.p)
+      lat_i = float(cs.lateralControlState.pidState.i)
+      lat_f = float(cs.lateralControlState.pidState.f)
+    elif cs.lateralControlState.which() == "torqueState":
+      lat_source = "torqueState"
+      lat_p = float(cs.lateralControlState.torqueState.p)
+      lat_i = float(cs.lateralControlState.torqueState.i)
+      lat_f = float(cs.lateralControlState.torqueState.f)
 
     STORE.add({
       "t": now,
-      "aTarget": float(cc.actuators.accel),
-      "customValid": bool(custom.valid),
-      "customP": float(custom.p),
-      "customI": float(custom.i),
-      "customF": float(custom.f),
-      "stockAccCmd": float(custom.stockCmd),
       "ctrlP": float(cs.upAccelCmd),
       "ctrlI": float(cs.uiAccelCmd),
       "ctrlF": float(cs.ufAccelCmd),
       "vEgo": float(car_state.vEgo) * 3.6,
       "vCruise": float(car_state.vCruise),
+      "overrideActive": bool(long_plan.dangerOverrideActive),
+      "overrideReason": str(long_plan.dangerOverrideReason),
+      "latSource": lat_source,
+      "latP": lat_p,
+      "latI": lat_i,
+      "latF": lat_f,
+      "stockAccCmd": float(car_state.stockAccelCmd),
     })
 
 

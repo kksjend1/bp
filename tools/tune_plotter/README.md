@@ -2,12 +2,22 @@
 
 Lightweight on-device HTTP server + browser UI to live-plot:
 
-- **Numeric display**: `carState.vEgo` vs `carState.vCruise`
-- **Plot 1**: `carOutput.customController.p/i/f` (custom wrapper PID)
-- **Plot 2**: `controlsState.upAccelCmd/uiAccelCmd/ufAccelCmd`
-- **Plot 3**: `carOutput.customController.stockCmd` (`stockAccCmd`)
+- **Cards**:
+  - `carState.vEgo` (km/h)
+  - `carState.vCruise` (km/h)
+  - `longitudinalPlan.dangerOverrideActive`
+  - `longitudinalPlan.dangerOverrideReason`
+- **Longitudinal PID plot**: `controlsState.upAccelCmd/uiAccelCmd/ufAccelCmd`
+- **Lateral PID plot (auto-detected)**:
+  - `controlsState.lateralControlState.pidState.p/i/f`, or
+  - `controlsState.lateralControlState.torqueState.p/i/f`
+- **Stock contribution plot**: `carState.stockAccelCmd`
 
-Both plot y-axes are fixed to `[-3.5, 3.5]`.
+Plot y-axis ranges:
+
+- Longitudinal PID: fixed `[-3.5, 3.5]`
+- Lateral PID: fixed `[-2.0, 2.0]`
+- Stock contribution: dynamic over visible window
 
 ## Run (on device)
 

@@ -209,14 +209,6 @@ class Car:
     co_send.valid = self.sm.all_checks(['carControl'])
     co_send.carOutput.actuatorsOutput = self.last_actuators_output
     co_send.carOutput.stockLongitudinalContributing = bool(getattr(self.CI.CC, "stock_longitudinal_contributing", False))
-    custom_controller = getattr(self.CI.CC, "custom_controller", None)
-    if isinstance(custom_controller, dict):
-      co_send.carOutput.customController.valid = bool(custom_controller.get("valid", True))
-      co_send.carOutput.customController.p = float(custom_controller.get("p", 0.0))
-      co_send.carOutput.customController.i = float(custom_controller.get("i", 0.0))
-      co_send.carOutput.customController.f = float(custom_controller.get("f", 0.0))
-      co_send.carOutput.customController.output = float(custom_controller.get("output", 0.0))
-      co_send.carOutput.customController.stockCmd = float(custom_controller.get("stockCmd", 0.0))
     self.pm.send('carOutput', co_send)
 
     # kick off controlsd step while we actuate the latest carControl packet
