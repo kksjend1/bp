@@ -42,8 +42,15 @@ class SampleStore:
 STORE = SampleStore(maxlen=60 * 60)
 
 
+def safe_get(obj, name: str, default):
+  try:
+    return getattr(obj, name)
+  except Exception:
+    return default
+
+
 def sampler_loop(sample_hz: float):
-  sm = messaging.SubMaster(["controlsState", "carState", "longitudinalPlan"])
+  sm = messaging.SubMaster(["controlsState", "carState", "longitudinalPlan", "radarState"])
   dt = 1.0 / sample_hz
   last_t = 0.0
   while True:
@@ -56,6 +63,7 @@ def sampler_loop(sample_hz: float):
     cs = sm["controlsState"]
     car_state = sm["carState"]
     long_plan = sm["longitudinalPlan"]
+    lead_one = sm["radarState"].leadOne
 
     lat_source = "none"
     lat_p = 0.0
@@ -72,6 +80,10 @@ def sampler_loop(sample_hz: float):
       lat_i = float(cs.lateralControlState.torqueState.i)
       lat_f = float(cs.lateralControlState.torqueState.f)
 
+    lead_prob = 0.0
+    if lead_one.status:
+      lead_prob = float(safe_get(lead_one, "prob", safe_get(lead_one, "modelProb", 0.0)))
+
     STORE.add({
       "t": now,
       "ctrlP": float(cs.upAccelCmd),
@@ -79,13 +91,15 @@ def sampler_loop(sample_hz: float):
       "ctrlF": float(cs.ufAccelCmd),
       "vEgo": float(car_state.vEgo) * 3.6,
       "vCruise": float(car_state.vCruise),
-      "overrideActive": bool(long_plan.dangerOverrideActive),
-      "overrideReason": str(long_plan.dangerOverrideReason),
+      "overrideActive": bool(safe_get(long_plan, "dangerOverrideActive", False)),
       "latSource": lat_source,
       "latP": lat_p,
       "latI": lat_i,
       "latF": lat_f,
       "stockAccCmd": float(car_state.stockAccelCmd),
+      "leadRelDist": float(lead_one.dRel) if lead_one.status else 0.0,
+      "leadRelSpeed": float(lead_one.vRel) if lead_one.status else 0.0,
+      "leadProb": lead_prob,
     })
 
 

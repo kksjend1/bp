@@ -5,8 +5,8 @@ Lightweight on-device HTTP server + browser UI to live-plot:
 - **Cards**:
   - `carState.vEgo` (km/h)
   - `carState.vCruise` (km/h)
-  - `longitudinalPlan.dangerOverrideActive`
-  - `longitudinalPlan.dangerOverrideReason`
+  - Lead distance / relative speed / probability from `radarState.leadOne`
+  - `longitudinalPlan.dangerOverrideActive` (also plotted)
 - **Longitudinal PID plot**: `controlsState.upAccelCmd/uiAccelCmd/ufAccelCmd`
 - **Lateral PID plot (auto-detected)**:
   - `controlsState.lateralControlState.pidState.p/i/f`, or

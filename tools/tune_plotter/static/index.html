@@ -7,18 +7,34 @@
   <style>
     :root { color-scheme: dark; }
     body { margin: 0; font-family: system-ui, sans-serif; background: #0b0f14; color: #e6eef7; }
-    .wrap { padding: 10px 14px; }
-    .row { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
-    .cards { display: grid; grid-template-columns: repeat(4, minmax(160px, 1fr)); gap: 10px; margin-top: 10px; }
+    .wrap { padding: 10px 14px; max-width: 100%; overflow-x: hidden; }
+    .row { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-top: 10px; }
     .card { border: 1px solid #243246; border-radius: 10px; background: #070a0f; padding: 10px 12px; }
     .card .k { font-size: 12px; color: #9fb0c5; }
     .card .v { font-size: 20px; font-weight: 600; margin-top: 4px; }
     .pill { padding: 4px 8px; border: 1px solid #243246; border-radius: 999px; font-size: 12px; }
-    canvas { width: 100%; height: 150px; border: 1px solid #243246; border-radius: 10px; background: #070a0f; }
+    canvas { width: 100%; height: 150px; border: 1px solid #243246; border-radius: 10px; background: #070a0f; display: block; }
     .chart { margin-top: 10px; }
     .legend { display: flex; gap: 10px; font-size: 12px; }
     .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
     .muted { color: #9fb0c5; }
+
+    @media (max-width: 700px) {
+      .wrap { padding: 8px; }
+      .row { gap: 8px; }
+      .pill { font-size: 11px; padding: 4px 7px; }
+      .cards { grid-template-columns: 1fr 1fr; gap: 8px; }
+      .card { padding: 8px 10px; }
+      .card .v { font-size: 17px; }
+      canvas { height: 140px; }
+    }
+
+    @media (max-width: 420px) {
+      .cards { grid-template-columns: 1fr; }
+      .legend { font-size: 11px; gap: 8px; flex-wrap: wrap; }
+      canvas { height: 130px; }
+    }
   </style>
 </head>
 <body>
@@ -32,10 +48,18 @@
     <div class="cards">
       <div class="card"><div class="k">Current Speed</div><div class="v" id="currentSpeed">0.0 km/h</div></div>
       <div class="card"><div class="k">Cruise Set</div><div class="v" id="cruiseSpeed">0.0 km/h</div></div>
-      <div class="card"><div class="k">Danger Override</div><div class="v" id="overrideActive">false</div></div>
-      <div class="card"><div class="k">Override Reason</div><div class="v" id="overrideReason">-</div></div>
+      <div class="card"><div class="k">Nearest Lead Rel Distance</div><div class="v" id="leadRelDist">0.00 m</div></div>
+      <div class="card"><div class="k">Nearest Lead Rel Speed</div><div class="v" id="leadRelSpeed">0.00 m/s</div></div>
+      <div class="card"><div class="k">Nearest Lead Probability</div><div class="v" id="leadProb">0.00</div></div>
     </div>
 
+    <div class="chart">
+      <div class="legend">
+        <span class="muted">Danger Override Active</span>
+        <span><span class="sw" style="background:#ef4444"></span>overrideActive (1/0)</span>
+      </div>
+      <canvas id="c0"></canvas>
+    </div>
     <div class="chart">
       <div class="legend">
         <span class="muted">Longitudinal PID (controlsState up/ui/uf)</span>
@@ -81,8 +105,11 @@
       stockAccCmd: [],
       vEgo: 0.0,
       vCruise: 0.0,
+      leadRelDist: 0.0,
+      leadRelSpeed: 0.0,
+      leadProb: 0.0,
+      overrideSignal: [],
       overrideActive: false,
-      overrideReason: "",
       latSource: "none",
     };
 
@@ -101,8 +128,11 @@
       state.stockAccCmd.push(sample.stockAccCmd);
       state.vEgo = Number.isFinite(sample.vEgo) ? sample.vEgo : 0.0;
       state.vCruise = Number.isFinite(sample.vCruise) ? sample.vCruise : 0.0;
+      state.leadRelDist = Number.isFinite(sample.leadRelDist) ? sample.leadRelDist : 0.0;
+      state.leadRelSpeed = Number.isFinite(sample.leadRelSpeed) ? sample.leadRelSpeed : 0.0;
+      state.leadProb = Number.isFinite(sample.leadProb) ? sample.leadProb : 0.0;
       state.overrideActive = Boolean(sample.overrideActive);
-      state.overrideReason = sample.overrideReason || "";
+      state.overrideSignal.push(state.overrideActive ? 1.0 : 0.0);
       state.latSource = sample.latSource || "none";
 
       const extra = state.t.length - CFG.maxPoints;
@@ -197,6 +227,7 @@
       }
     }
 
+    const c0 = $("c0");
     const c1 = $("c1");
     const c2 = $("c2");
     const c3 = $("c3");
@@ -204,9 +235,13 @@
     function render() {
       $("currentSpeed").textContent = `${state.vEgo.toFixed(1)} km/h`;
       $("cruiseSpeed").textContent = `${state.vCruise.toFixed(1)} km/h`;
-      $("overrideActive").textContent = state.overrideActive ? "true" : "false";
-      $("overrideReason").textContent = state.overrideReason || "-";
+      $("leadRelDist").textContent = `${state.leadRelDist.toFixed(2)} m`;
+      $("leadRelSpeed").textContent = `${state.leadRelSpeed.toFixed(2)} m/s`;
+      $("leadProb").textContent = `${state.leadProb.toFixed(2)}`;
       $("latSource").textContent = state.latSource;
+      draw(c0, [
+        { ys: state.overrideSignal, color: "#ef4444" },
+      ], [-2.0, 2.0]);
       draw(c1, [
         { ys: state.ctrlP, color: "#4cc3ff" },
         { ys: state.ctrlI, color: "#a78bfa" },
