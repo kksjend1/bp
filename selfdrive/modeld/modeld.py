@@ -48,7 +48,7 @@ from tinygrad.runtime.ops_cl import set_external_cl_context, get_cl_buffer_ptr, 
 
 PROCESS_NAME = "selfdrive.modeld.modeld"
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
-KA2_MODEL_X_OFFSET_PIX = -10.0
+KA2_MODEL_X_OFFSET_PIX = -30.0
 
 MODEL_DIR = Path(__file__).parent / 'models'
 VISION_PKL_PATH = MODEL_DIR / 'driving_vision_tinygrad.pkl'
