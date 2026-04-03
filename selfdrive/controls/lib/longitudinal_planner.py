@@ -28,6 +28,9 @@ DANGER_VREL_ON_MPS = 4.5
 DANGER_VREL_OFF_MPS = 3.0
 DANGER_DECEL_VEGO_BP = [0.0, 10.0, 25.0]
 DANGER_DECEL_VEGO_V = [-1.2, -1.5, -1.8]
+# Stronger floor when closing very fast (|vRel| >= threshold; vRel negative => closing).
+DANGER_VREL_STRONG_CLOSING_MPS = 6.0
+DANGER_DECEL_VEGO_V_UPPER = [-1.5, -1.8, -2.1]
 DANGER_DECEL_RAMP_RATE = 1.0  # m/s^3, how quickly danger decel can ramp in
 DANGER_HOLD_SECONDS = 0.5
 
@@ -199,7 +202,10 @@ class LongitudinalPlanner:
 
     if danger_override:
       self.danger_override_active = True
-      danger_decel = float(np.interp(v_ego, DANGER_DECEL_VEGO_BP, DANGER_DECEL_VEGO_V))
+      if lead.status and v_rel <= -DANGER_VREL_STRONG_CLOSING_MPS:
+        danger_decel = float(np.interp(v_ego, DANGER_DECEL_VEGO_BP, DANGER_DECEL_VEGO_V_UPPER))
+      else:
+        danger_decel = float(np.interp(v_ego, DANGER_DECEL_VEGO_BP, DANGER_DECEL_VEGO_V))
       a_target_before = float(output_a_target)
       if not was_danger_override:
         self._danger_decel_cmd = a_target_before
