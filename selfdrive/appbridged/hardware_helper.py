@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-import subprocess, time, threading, json
-from cereal import log
-from system.hardware.ka2.hardware import Ka2
+import time
+import threading
 
-# Rate limit applied because direct D-Bus or mmcli calls can trigger
-# malloc 'unaligned fastbin chunk detected' errors. Testing showed
-# 1 Hz still fails, while 0.5 Hz or less is stable
-QUERY_INTERVAL = 2.0  # seconds maximum 0.5 Hz
+from cereal import log
+from openpilot.system.hardware.ka2.hardware import Ka2
+
+# Rate limit D-Bus / NM queries (same rationale as prior mmcli throttling)
+QUERY_INTERVAL = 2.0
 
 NetworkType = log.DeviceState.NetworkType
 NETWORK_TYPES = {
@@ -18,13 +18,40 @@ NETWORK_TYPES = {
 }
 
 _ka2 = Ka2()
-_ka2_last_update = 0
+_ka2_last_update = 0.0
 _ka2_cached_type = NetworkType.none
 _ka2_lock = threading.Lock()
 
-_sim_last_resp = ""
-_sim_last_time = 0
-_sim_lock = threading.Lock()
+_cellular_bundle: dict | None = None
+_cellular_bundle_time = 0.0
+_cellular_lock = threading.Lock()
+
+
+def _default_cellular_bundle() -> dict:
+  return {
+    "sim_present": False,
+    "data_session_up": False,
+    "modem_state": "unknown",
+    "technology": None,
+    "operator": None,
+    "wwan_tx_bytes": -1,
+    "wwan_rx_bytes": -1,
+    "summary": "Unknown",
+  }
+
+
+def _refresh_cellular_bundle() -> None:
+  global _cellular_bundle, _cellular_bundle_time
+  with _cellular_lock:
+    now = time.monotonic()
+    if _cellular_bundle is not None and now - _cellular_bundle_time < QUERY_INTERVAL:
+      return
+    try:
+      _cellular_bundle = _ka2.get_cellular_display_status()
+    except Exception:
+      _cellular_bundle = _default_cellular_bundle()
+    _cellular_bundle_time = now
+
 
 def get_network_type():
   global _ka2_last_update, _ka2_cached_type
@@ -37,75 +64,16 @@ def get_network_type():
       _ka2_last_update = now
     return NETWORK_TYPES.get(_ka2_cached_type, "Unknown")
 
-def _run_mmcli(args):
-  try:
-    return subprocess.run(args, capture_output=True, text=True, timeout=QUERY_INTERVAL).stdout or ""
-  except Exception as e:
-    return f"ERROR {e}"
 
-def get_sim_status():
-  global _sim_last_resp, _sim_last_time
-  with _sim_lock:
-    if (now := time.monotonic()) - _sim_last_time < QUERY_INTERVAL and _sim_last_resp:
-      return _sim_last_resp
+def get_sim_status() -> str:
+  """Human summary for legacy app field `simStatus`."""
+  _refresh_cellular_bundle()
+  with _cellular_lock:
+    return (_cellular_bundle or _default_cellular_bundle()).get("summary", "Unknown")
 
-    resp = _run_mmcli(["mmcli", "-m", "0", "--output-json"])
-    try:
-      data = json.loads(resp).get("modem", {})
-    except json.JSONDecodeError:
-      _sim_last_resp = "Unknown"
-      _sim_last_time = now
-      return _sim_last_resp
 
-    generic = data.get("generic", {})
-    state = generic.get("state", "").lower()
-    reason = generic.get("state-failed-reason", "").lower()
-    sim_info = generic.get("sim", "--")
-
-    # Immediate return for hard states
-    if state == "failed" and reason == "sim-missing":
-      _sim_last_resp = "Not inserted"
-      _sim_last_time = now
-      return _sim_last_resp
-    elif state == "failed":
-      _sim_last_resp = "Modem error"
-      _sim_last_time = now
-      return _sim_last_resp
-    elif sim_info == "--":
-      _sim_last_resp = "Not ready"
-      _sim_last_time = now
-      return _sim_last_resp
-
-    # Extract other info
-    reg_state = data.get("3gpp", {}).get("registration-state", "").lower()
-    rat = ", ".join(generic.get("current-capabilities", [])) or ""
-    attached = data.get("3gpp", {}).get("packet-service-state", "").lower() == "attached"
-    roaming = data.get("3gpp", {}).get("roaming", "")
-    signal = generic.get("signal-quality", {}).get("value", "")
-    operator = data.get("3gpp", {}).get("operator-name", "")
-
-    if "searching" in reg_state:
-      _sim_last_resp = "Searching"
-    elif "registering" in reg_state:
-      _sim_last_resp = "Registering"
-    elif "emergency" in reg_state:
-      _sim_last_resp = "Emergency only"
-    elif "registered" in reg_state:
-      prefix = (
-        "4G LTE" if "lte" in rat else
-        "3G HSPA" if "hspa" in rat else
-        "3G WCDMA" if "wcdma" in rat else
-        "3G" if any(x in rat for x in ["umts", "wcdma", "hspa"]) else
-        "2G GSM" if "gsm" in rat else
-        "2G EDGE" if "edge" in rat else
-        "Registered"
-      )
-      _sim_last_resp = f"{prefix}, {'data attached' if attached else 'no data'}"
-    else:
-      _sim_last_resp = "Unknown" if not reg_state and not rat else f"Registered, {'data attached' if attached else 'no data'}"
-
-    if extras := [f"{k} {v}" for k, v in (("roaming", roaming), ("signal", signal), ("operator", operator)) if v]:
-      _sim_last_resp += ", " + ", ".join(extras)
-
-    _sim_last_time = now
-    return _sim_last_resp
+def get_sim_status_detail() -> dict:
+  """Structured cellular/SIM state for `simStatusDetail` (msgpack-friendly)."""
+  _refresh_cellular_bundle()
+  with _cellular_lock:
+    return dict(_cellular_bundle or _default_cellular_bundle())

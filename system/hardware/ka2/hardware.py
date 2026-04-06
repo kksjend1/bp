@@ -58,6 +58,63 @@ class NMMetered(IntEnum):
 TIMEOUT = 0.1
 REFRESH_RATE_MS = 1000
 
+NM_GSM_ROUTE_METRIC = "900"
+NM_WIFI_ROUTE_METRIC = "50"
+
+# Persistent log when openpilot runs LTE bring-up (survives SSH loss; see wwan0-setup.sh).
+_WWAN_CONFIGURE_LOG = "/data/wwan0_configure.log"
+_WWAN_LOG_MAX_BYTES = 2 * 1024 * 1024
+
+
+def _wwan_configure_log_append(chunk: str) -> None:
+  try:
+    if os.path.isfile(_WWAN_CONFIGURE_LOG) and os.path.getsize(_WWAN_CONFIGURE_LOG) >= _WWAN_LOG_MAX_BYTES:
+      os.replace(_WWAN_CONFIGURE_LOG, f"{_WWAN_CONFIGURE_LOG}.1")
+    with open(_WWAN_CONFIGURE_LOG, "a", encoding="utf-8", errors="replace") as f:
+      f.write(chunk)
+      if chunk and not chunk.endswith("\n"):
+        f.write("\n")
+  except Exception:
+    pass
+
+
+def _wwan_configure_snapshot(label: str, extra: str = "") -> None:
+  """Routes + wlan0/wwan0 addresses + optional mmcli one-liner."""
+  try:
+    ts = subprocess.run(
+      ["date", "-u", "+%Y-%m-%dT%H:%M:%SZ"],
+      capture_output=True, text=True, timeout=2, check=False,
+    ).stdout.strip() or "?"
+    lines = [f"{ts} [Ka2.configure_modem] {label}"]
+    if extra:
+      lines.append(extra)
+    for cmd in (
+      ["ip", "-4", "route", "show", "table", "main"],
+      ["ip", "-4", "addr", "show", "dev", "wlan0"],
+      ["ip", "-4", "addr", "show", "dev", "wwan0"],
+    ):
+      r = subprocess.run(cmd, capture_output=True, text=True, timeout=6, check=False)
+      out = (r.stdout or "").strip() + (r.stderr or "").strip()
+      lines.append(f"  $ {' '.join(cmd)}")
+      lines.append(f"  {out or '(empty)'}")
+    mm = subprocess.run(
+      ["mmcli", "-m", "0"], capture_output=True, text=True, timeout=6, check=False,
+    )
+    if mm.stdout:
+      st = [
+        ln for ln in mm.stdout.splitlines()
+        if "state:" in ln.lower() or "sim" in ln.lower() or "failed" in ln.lower()
+      ][:8]
+      lines.append("  mmcli -m 0 (filtered):")
+      if st:
+        lines.extend(f"    {ln}" for ln in st)
+      else:
+        lines.append("    (no match)")
+    _wwan_configure_log_append("\n".join(lines) + "\n")
+  except Exception as e:
+    _wwan_configure_log_append(f"snapshot error: {e!r}\n")
+
+
 NetworkType = log.DeviceState.NetworkType
 NetworkStrength = log.DeviceState.NetworkStrength
 
@@ -473,10 +530,56 @@ class Ka2(HardwareBase):
 
   def configure_modem(self):
     with self._lock:
-      mcc_mnc = (self.get_sim_info() or {}).get('mcc_mnc') or ''
+      try:
+        from openpilot.common.swaglog import cloudlog
+      except Exception:
+        cloudlog = None
 
-      if os.path.isfile(wwan0_setup := "/usr/kommu/lte/wwan0-setup.sh"):
-        os.system(f"bash {wwan0_setup} {mcc_mnc}")
+      mcc_mnc = str((self.get_sim_info() or {}).get("mcc_mnc") or "").strip()
+      modem_ver = None
+      try:
+        modem_ver = self.get_modem_version()
+      except Exception:
+        pass
+
+      _wwan_configure_log_append(
+        f"\n======== configure_modem start modem_version={modem_ver!r} mcc_mnc={mcc_mnc!r} pid={os.getpid()} ========\n"
+      )
+      _wwan_configure_snapshot("before wwan0-setup.sh")
+
+      wwan0_setup = "/usr/kommu/lte/wwan0-setup.sh"
+      if os.path.isfile(wwan0_setup):
+        try:
+          r = subprocess.run(
+            ["bash", wwan0_setup, mcc_mnc],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+          )
+          tail_out = ((r.stdout or "") + (r.stderr or ""))[-8000:]
+          _wwan_configure_log_append(
+            f"wwan0-setup.sh exit={r.returncode} stdout_bytes={len(r.stdout or '')} stderr_bytes={len(r.stderr or '')}\n"
+            f"--- tail stdout/stderr ---\n{tail_out}\n"
+          )
+          if cloudlog is not None:
+            cloudlog.event(
+              "wwan0_setup finished",
+              returncode=r.returncode,
+              mcc_mnc=mcc_mnc,
+              stdout_len=len(r.stdout or ""),
+              stderr_len=len(r.stderr or ""),
+            )
+        except subprocess.TimeoutExpired:
+          _wwan_configure_log_append("wwan0-setup.sh TIMEOUT after 180s (subprocess killed)\n")
+          if cloudlog is not None:
+            cloudlog.error("wwan0_setup timeout 180s")
+        except Exception as e:
+          _wwan_configure_log_append(f"wwan0-setup.sh exception: {e!r}\n")
+          if cloudlog is not None:
+            cloudlog.exception("wwan0_setup failed")
+      else:
+        _wwan_configure_log_append("skip wwan0-setup.sh: file missing\n")
 
       if (modem := self.get_modem()):
         cmds = [
@@ -494,6 +597,143 @@ class Ka2(HardwareBase):
 
       # Fallback: directly remove default route if modem connects with one
       os.system("sudo ip route del default dev wwan0 2>/dev/null || true")
+
+      self._nmcli_prefer_wifi_default_route()
+      _wwan_configure_snapshot("after configure_modem (post route-metric + ip del default wwan0)")
+      _wwan_configure_log_append("======== configure_modem end ========\n")
+
+  def _nmcli_prefer_wifi_default_route(self):
+    """Raise GSM route metric and lower wlan0 STA metric so Wi‑Fi wins when both are up."""
+    try:
+      r = subprocess.run(
+        ["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"],
+        capture_output=True, text=True, timeout=8, check=False,
+      )
+      for line in (r.stdout or "").strip().splitlines():
+        if ":" not in line:
+          continue
+        name, typ = line.split(":", 1)
+        name, typ = name.strip(), typ.strip()
+        if typ == "gsm" and name:
+          subprocess.run(
+            [
+              "sudo", "nmcli", "connection", "modify", name,
+              "ipv4.route-metric", NM_GSM_ROUTE_METRIC,
+              "ipv6.route-metric", NM_GSM_ROUTE_METRIC,
+            ],
+            capture_output=True, timeout=15, check=False,
+          )
+    except Exception:
+      pass
+
+    try:
+      r = subprocess.run(
+        ["nmcli", "-t", "-f", "GENERAL.CONNECTION", "device", "show", "wlan0"],
+        capture_output=True, text=True, timeout=8, check=False,
+      )
+      con = None
+      for line in (r.stdout or "").strip().splitlines():
+        if line.startswith("GENERAL.CONNECTION:"):
+          con = line.split(":", 1)[1].strip()
+          break
+      if con and con != "--":
+        subprocess.run(
+          [
+            "sudo", "nmcli", "connection", "modify", con,
+            "ipv4.route-metric", NM_WIFI_ROUTE_METRIC,
+            "ipv6.route-metric", NM_WIFI_ROUTE_METRIC,
+          ],
+          capture_output=True, timeout=15, check=False,
+        )
+    except Exception:
+      pass
+
+  def get_cellular_display_status(self) -> dict:
+    """SIM / packet data / wwan counters for app UI (D-Bus + NM, single source of truth)."""
+    tx, rx = self.get_modem_data_usage()
+    out: dict = {
+      "sim_present": False,
+      "data_session_up": False,
+      "modem_state": "unknown",
+      "technology": None,
+      "operator": None,
+      "wwan_tx_bytes": tx,
+      "wwan_rx_bytes": rx,
+      "summary": "Unknown",
+    }
+    with self._lock:
+      try:
+        if not self.get_modem():
+          out["summary"] = "Modem unavailable"
+          out["modem_state"] = "unavailable"
+          return out
+
+        sim = self.get_sim_info()
+        if sim is None:
+          out["summary"] = "Modem unavailable"
+          return out
+
+        if sim.get("sim_state") == ["ABSENT"]:
+          out["summary"] = "SIM not inserted"
+          return out
+
+        out["sim_present"] = True
+
+        modem = self.get_modem()
+        if not modem:
+          out["summary"] = "Modem unavailable"
+          return out
+        state_raw = int(modem.Get(MM_MODEM, 'State', dbus_interface=DBUS_PROPS, timeout=TIMEOUT))
+        state = MM_MODEM_STATE(state_raw)
+        out["modem_state"] = state.name
+
+        ninfo = None
+        try:
+          ninfo = self.get_network_info()
+        except Exception:
+          pass
+        if ninfo:
+          out["technology"] = ninfo.get("technology")
+          out["operator"] = ninfo.get("operator")
+
+        data_up = bool(sim.get("data_connected")) or state == MM_MODEM_STATE.CONNECTED
+        out["data_session_up"] = data_up
+
+        if state == MM_MODEM_STATE.FAILED:
+          summary = "Modem error"
+        elif state == MM_MODEM_STATE.UNKNOWN:
+          summary = "Modem state unknown"
+        elif state == MM_MODEM_STATE.LOCKED:
+          summary = "SIM locked (PIN required)"
+        elif state in (MM_MODEM_STATE.DISABLED, MM_MODEM_STATE.DISABLING):
+          summary = "SIM inserted — modem disabled"
+        elif state in (MM_MODEM_STATE.INITIALIZING, MM_MODEM_STATE.ENABLING):
+          summary = "SIM inserted — modem starting"
+        elif state == MM_MODEM_STATE.SEARCHING:
+          summary = "SIM inserted — searching for network"
+        elif state == MM_MODEM_STATE.REGISTERED and not data_up:
+          summary = "SIM inserted — registered, no data session (not activated)"
+        elif state == MM_MODEM_STATE.CONNECTING:
+          summary = "SIM inserted — connecting data"
+        elif state == MM_MODEM_STATE.CONNECTED or data_up:
+          tech = (ninfo or {}).get("technology") or "Cellular"
+          op = (ninfo or {}).get("operator") or ""
+          summary = f"Data session active ({tech}"
+          summary += f", {op}" if op else ""
+          summary += ")"
+        elif state == MM_MODEM_STATE.DISCONNECTING:
+          summary = "SIM inserted — disconnecting data"
+        else:
+          summary = f"SIM inserted — {state.name.lower().replace('_', ' ')}"
+
+        if tx >= 0 and rx >= 0:
+          summary += f" · ↑{tx / 1e6:.1f} ↓{rx / 1e6:.1f} MB (wwan cumulative)"
+
+        out["summary"] = summary
+        return out
+      except Exception:
+        out["summary"] = "Unknown"
+        return out
 
   def get_networks(self):
     r = {}

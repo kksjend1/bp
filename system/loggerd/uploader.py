@@ -4,6 +4,7 @@ import io
 import json
 import os
 import random
+import subprocess
 import requests
 import threading
 import time
@@ -30,6 +31,26 @@ from openpilot.common.swaglog import cloudlog
 
 NetworkType = log.DeviceState.NetworkType
 UPLOAD_ATTR_NAME = 'user.upload'
+
+
+def _has_ipv4_default_route() -> bool:
+  """True if the kernel has a non-loopback IPv4 default route (upload may proceed)."""
+  try:
+    r = subprocess.run(
+      ["ip", "-4", "route", "show", "default"],
+      capture_output=True, text=True, timeout=2, check=False,
+    )
+    for line in (r.stdout or "").strip().splitlines():
+      if not line.startswith("default "):
+        continue
+      parts = line.split()
+      if "dev" in parts:
+        i = parts.index("dev")
+        if i + 1 < len(parts) and parts[i + 1] != "lo":
+          return True
+  except Exception:
+    pass
+  return False
 UPLOAD_ATTR_VALUE = b'1'
 
 MAX_UPLOAD_SIZES = {
@@ -450,7 +471,11 @@ def main(exit_event: threading.Event | None = None) -> None:
         time.sleep(1)
       continue
 
-    if network_type == NetworkType.none:
+    if not _has_ipv4_default_route():
+      if not sm.valid['deviceState']:
+        if allow_sleep:
+          time.sleep(1)
+        continue
       if allow_sleep:
         time.sleep(60 if offroad else 5)
       continue

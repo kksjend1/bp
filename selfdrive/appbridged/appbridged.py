@@ -18,7 +18,7 @@ from openpilot.system.hardware import HARDWARE
 from opendbc.car.car_helpers import supported_cars
 from openpilot.common.features import Features
 from openpilot.selfdrive.appbridged.ble_helper import BLEBridge, ChunkReceiver
-from openpilot.selfdrive.appbridged.hardware_helper import get_network_type, get_sim_status
+from openpilot.selfdrive.appbridged.hardware_helper import get_network_type, get_sim_status, get_sim_status_detail
 
 # BLE Constants
 MESSAGE_HZ = 16 # Expected message rate, must match app visualisation value
@@ -127,7 +127,6 @@ def _systemctl(action, service=HOTSPOT_SERVICE):
 
 def enable_hotspot():
   def worker():
-    _systemctl("enable", HOTSPOT_SERVICE)
     _systemctl("start", HOTSPOT_SERVICE)
   threading.Thread(target=worker, daemon=True).start()
 
@@ -135,7 +134,6 @@ def disable_hotspot():
   def worker():
     subprocess.run(["sudo", "ip", "link", "set", "wlan1", "down"], check=False)
     _systemctl("stop", HOTSPOT_SERVICE)
-    _systemctl("disable", HOTSPOT_SERVICE)
   threading.Thread(target=worker, daemon=True).start()
 
 def update_dict_from_sm(target_dict, sm_subset, keys):
@@ -287,6 +285,7 @@ class Streamer:
     sett['hotspotIp'] = self.hotspot_ip
     sett['networkType'] = get_network_type()
     sett['simStatus'] = get_sim_status()
+    sett['simStatusDetail'] = get_sim_status_detail()
     sett['remainingDataUpload'] = f"{int(self.sm['uploaderState'].immediateQueueSize)} MB"
 
     if 0 <= self.send_car_names_cnt < 3:
