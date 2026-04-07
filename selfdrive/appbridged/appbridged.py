@@ -237,8 +237,8 @@ class Streamer:
     threading.Thread(target=run_nmcli, daemon=True).start()
     return True
 
-  def update_network_info(self):
-    def get_network_info():
+  def update_wlan_info(self):
+    def get_wlan_info():
       def get_ip(iface):
         return next((a.address for a in psutil.net_if_addrs().get(iface, []) if a.family == socket.AF_INET), None)
       try:
@@ -249,7 +249,7 @@ class Streamer:
         self.hotspot_ip = wlan1_ip
       except Exception:
         self.local_wlan_ip, self.active_wlan_ssid, self.hotspot_enabled, self.hotspot_ip = None, None, False, None
-    threading.Thread(target=get_network_info, daemon=True).start()
+    threading.Thread(target=get_wlan_info, daemon=True).start()
 
   def send_visualisation_message(self, is_metric):
     (data := extract_model_data((sm := self.sm)['modelV2'].to_dict()))
@@ -431,7 +431,7 @@ class Streamer:
       if (cur_time := monotonic()) - self.last_1hz_task_time >= 1:
         self.last_1hz_task_time = cur_time
         # Check WiFi and hotspot
-        self.update_network_info()
+        self.update_wlan_info()
         if attempt_ssid := self.wifi_connect_attempt_ssid:
           if ((connected := self.active_wlan_ssid == attempt_ssid) or
               (cur_time - self.wifi_connect_attempt_start_time) >= WIFI_CONNECT_TIMEOUT_SECONDS):
