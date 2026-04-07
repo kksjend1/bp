@@ -266,31 +266,44 @@ class Ka2(HardwareBase):
   def get_serial(self):
     return subprocess.check_output("grep 'Serial' /proc/cpuinfo | sed 's/.*: //'", shell=True, text=True).strip()
 
+  def _modem_network_type(self):
+    """Return cellular NetworkType from ModemManager, or None."""
+    if (modem := self.get_modem()):
+      if modem.Get(MM_MODEM, 'State', dbus_interface=DBUS_PROPS, timeout=TIMEOUT) == MM_MODEM_STATE.CONNECTED:
+        access_t = int(modem.Get(MM_MODEM, 'AccessTechnologies', dbus_interface=DBUS_PROPS, timeout=TIMEOUT))
+        if access_t & MM_MODEM_ACCESS_TECHNOLOGY_LTE:
+          return NetworkType.cell4G
+        if access_t & MM_MODEM_ACCESS_TECHNOLOGY_UMTS:
+          return NetworkType.cell3G
+        return NetworkType.cell2G
+    return None
+
   def get_network_type(self):
     with self._lock:
       try:
-        if not (p_conn := self.nm.Get(NM, 'PrimaryConnection', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)):
-          return NetworkType.none
+        p_conn = self.nm.Get(NM, 'PrimaryConnection', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
+        if p_conn and str(p_conn) != '/':
+          primary_connection = self.bus.get_object(NM, str(p_conn))
+          primary_type = primary_connection.Get(NM_CON_ACT, 'Type', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
 
-        primary_connection = self.bus.get_object(NM, str(p_conn))
-        primary_type = primary_connection.Get(NM_CON_ACT, 'Type', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
+          if primary_type == '802-3-ethernet':
+            return NetworkType.ethernet
+          if primary_type == '802-11-wireless':
+            return NetworkType.wifi
 
-        if primary_type == '802-3-ethernet':
-          return NetworkType.ethernet
-        if primary_type == '802-11-wireless':
-          return NetworkType.wifi
+          active_connections = self.nm.Get(NM, 'ActiveConnections', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
+          for conn in active_connections:
+            c = self.bus.get_object(NM, str(conn))
+            if c.Get(NM_CON_ACT, 'Type', dbus_interface=DBUS_PROPS, timeout=TIMEOUT) == 'gsm':
+              if (nt := self._modem_network_type()):
+                return nt
+      except Exception:
+        pass
 
-        active_connections = self.nm.Get(NM, 'ActiveConnections', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
-        for conn in active_connections:
-          c = self.bus.get_object(NM, str(conn))
-          if c.Get(NM_CON_ACT, 'Type', dbus_interface=DBUS_PROPS, timeout=TIMEOUT) == 'gsm':
-            if (modem := self.get_modem()):
-              access_t = int(modem.Get(MM_MODEM, 'AccessTechnologies', dbus_interface=DBUS_PROPS, timeout=TIMEOUT))
-              if access_t & MM_MODEM_ACCESS_TECHNOLOGY_LTE:
-                return NetworkType.cell4G
-              if access_t & MM_MODEM_ACCESS_TECHNOLOGY_UMTS:
-                return NetworkType.cell3G
-              return NetworkType.cell2G
+      # NM has no usable primary connection — check ModemManager directly
+      try:
+        if (nt := self._modem_network_type()):
+          return nt
       except Exception:
         pass
     return NetworkType.none
@@ -715,7 +728,8 @@ class Ka2(HardwareBase):
   def get_modem_data_usage(self):
     with self._lock:
       try:
-        if not (wwan := self.get_wwan()): return -1, -1
+        if not (wwan := self.get_wwan()):
+          raise RuntimeError("wwan0 not managed by NetworkManager")
 
         # Ensure refresh rate is set so values do not go stale
         current_refresh = int(wwan.Get(NM_DEV_STATS, 'RefreshRateMs', dbus_interface=DBUS_PROPS, timeout=TIMEOUT))
@@ -726,7 +740,14 @@ class Ka2(HardwareBase):
         rx = int(wwan.Get(NM_DEV_STATS, 'RxBytes', dbus_interface=DBUS_PROPS, timeout=TIMEOUT))
         return tx, rx
       except Exception:
-        return -1, -1
+        try:
+          with open("/sys/class/net/wwan0/statistics/tx_bytes") as f:
+            tx = int(f.read().strip())
+          with open("/sys/class/net/wwan0/statistics/rx_bytes") as f:
+            rx = int(f.read().strip())
+          return tx, rx
+        except Exception:
+          return -1, -1
 
   def has_internal_panda(self):
     return True
