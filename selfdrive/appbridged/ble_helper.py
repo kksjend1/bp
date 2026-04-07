@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import logging
 import threading
 import os
 from time import monotonic, sleep
@@ -17,6 +18,11 @@ try:
 except Exception:
   pass
 # -------------------------------------
+
+# bluezero is noisy at INFO and also uses bare print() in its advertisement
+# callbacks. Silence its logger and suppress stdout during publish().
+logging.getLogger("bluezero").setLevel(logging.WARNING)
+logging.getLogger("bluezero.GATT").setLevel(logging.WARNING)
 
 # BLE Nordic UART UUIDs
 UART_SERVICE      = '6E400001-B5A3-F393-E0A9-E50E24DCCA9E'
