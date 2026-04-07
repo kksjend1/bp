@@ -529,78 +529,35 @@ class Ka2(HardwareBase):
     sudo_write("2112000000", "/sys/class/devfreq/dmc/userspace/set_freq")
 
   def configure_modem(self):
-    with self._lock:
-      try:
-        from openpilot.common.swaglog import cloudlog
-      except Exception:
-        cloudlog = None
+    sim_id = self.get_sim_info().get('sim_id', '')
+    mcc_mnc = self.get_sim_info().get('mcc_mnc', '')
 
-      mcc_mnc = str((self.get_sim_info() or {}).get("mcc_mnc") or "").strip()
-      modem_ver = None
+    modem = self.get_modem()
+    try:
+      manufacturer = str(modem.Get(MM_MODEM, 'Manufacturer', dbus_interface=DBUS_PROPS, timeout=TIMEOUT))
+    except Exception:
+      manufacturer = None
+
+    os.system("bash /usr/kommu/lte/wwan0-setup.sh " + mcc_mnc)
+
+    cmds = [
+      # configure modem as data-centric
+      'AT+QNVW=5280,0,"0102000000000000"',
+      'AT+QNVFW="/nv/item_files/ims/IMS_enable",00',
+      'AT+QNVFW="/nv/item_files/modem/mmode/ue_usage_setting",01',
+    ]
+
+    for cmd in cmds:
       try:
-        modem_ver = self.get_modem_version()
+        modem.Command(cmd, math.ceil(TIMEOUT), dbus_interface=MM_MODEM, timeout=TIMEOUT)
       except Exception:
         pass
 
-      _wwan_configure_log_append(
-        f"\n======== configure_modem start modem_version={modem_ver!r} mcc_mnc={mcc_mnc!r} pid={os.getpid()} ========\n"
-      )
-      _wwan_configure_snapshot("before wwan0-setup.sh")
-
-      wwan0_setup = "/usr/kommu/lte/wwan0-setup.sh"
-      if os.path.isfile(wwan0_setup):
-        try:
-          r = subprocess.run(
-            ["bash", wwan0_setup, mcc_mnc],
-            capture_output=True,
-            text=True,
-            timeout=180,
-            check=False,
-          )
-          tail_out = ((r.stdout or "") + (r.stderr or ""))[-8000:]
-          _wwan_configure_log_append(
-            f"wwan0-setup.sh exit={r.returncode} stdout_bytes={len(r.stdout or '')} stderr_bytes={len(r.stderr or '')}\n"
-            f"--- tail stdout/stderr ---\n{tail_out}\n"
-          )
-          if cloudlog is not None:
-            cloudlog.event(
-              "wwan0_setup finished",
-              returncode=r.returncode,
-              mcc_mnc=mcc_mnc,
-              stdout_len=len(r.stdout or ""),
-              stderr_len=len(r.stderr or ""),
-            )
-        except subprocess.TimeoutExpired:
-          _wwan_configure_log_append("wwan0-setup.sh TIMEOUT after 180s (subprocess killed)\n")
-          if cloudlog is not None:
-            cloudlog.error("wwan0_setup timeout 180s")
-        except Exception as e:
-          _wwan_configure_log_append(f"wwan0-setup.sh exception: {e!r}\n")
-          if cloudlog is not None:
-            cloudlog.exception("wwan0_setup failed")
-      else:
-        _wwan_configure_log_append("skip wwan0-setup.sh: file missing\n")
-
-      if (modem := self.get_modem()):
-        cmds = [
-          # Configure modem as data-centric
-          'AT+QNVW=5280,0,"0102000000000000"',
-          'AT+QNVFW="/nv/item_files/ims/IMS_enable",00',
-          'AT+QNVFW="/nv/item_files/modem/mmode/ue_usage_setting",01',
-        ]
-
-        for cmd in cmds:
-          try:
-            modem.Command(cmd, math.ceil(TIMEOUT), dbus_interface=MM_MODEM, timeout=TIMEOUT)
-          except Exception:
-            pass
-
-      # Fallback: directly remove default route if modem connects with one
+    try:
+      # fallback: directly remove default route if modem connects with one
       os.system("sudo ip route del default dev wwan0 2>/dev/null || true")
-
-      self._nmcli_prefer_wifi_default_route()
-      _wwan_configure_snapshot("after configure_modem (post route-metric + ip del default wwan0)")
-      _wwan_configure_log_append("======== configure_modem end ========\n")
+    except Exception:
+      pass
 
   def _nmcli_prefer_wifi_default_route(self):
     """Raise GSM route metric and lower wlan0 STA metric so Wi‑Fi wins when both are up."""
