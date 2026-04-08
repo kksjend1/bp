@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 from cereal import log
@@ -56,6 +57,8 @@ class Ka2(HardwareBase):
     self._lock = threading.RLock()
     self._modem_cache: dict = {}
     self._modem_cache_ts: float = 0
+    self._last_cellular_summary: str = "Unknown"
+    self._last_usage_sample: tuple[float, int, int] | None = None
 
   def _run_nmcli(self, args, timeout=5) -> str:
     try:
@@ -280,6 +283,30 @@ class Ka2(HardwareBase):
     except Exception:
       return -1, -1
 
+  def _modem_data_rates_bps(self, tx: int, rx: int) -> tuple[float, float] | None:
+    """Compute instantaneous tx/rx rates from byte-counter deltas."""
+    if tx < 0 or rx < 0:
+      self._last_usage_sample = None
+      return None
+
+    now = time.monotonic()
+    prev = self._last_usage_sample
+    self._last_usage_sample = (now, tx, rx)
+    if prev is None:
+      return 0.0, 0.0
+
+    prev_t, prev_tx, prev_rx = prev
+    dt = now - prev_t
+    if dt <= 0:
+      return None
+
+    dtx = tx - prev_tx
+    drx = rx - prev_rx
+    if dtx < 0 or drx < 0:
+      # Counter reset/rollover.
+      return None
+    return dtx / dt, drx / dt
+
   def get_networks(self):
     r = {}
     if (wlan := iwlist.scan()) is not None:
@@ -386,18 +413,17 @@ class Ka2(HardwareBase):
 
     with self._lock:
       try:
+        sim = self.get_sim_info()
+        if sim and sim.get("sim_state") == ["ABSENT"]:
+          out["summary"] = "SIM not inserted"
+          self._last_cellular_summary = out["summary"]
+          return out
+
         modem_generic = self._modem_generic()
         if not modem_generic:
           out["summary"] = "Modem unavailable"
           out["modem_state"] = "unavailable"
-          return out
-
-        sim = self.get_sim_info()
-        if sim is None:
-          out["summary"] = "Modem unavailable"
-          return out
-        if sim.get("sim_state") == ["ABSENT"]:
-          out["summary"] = "SIM not inserted"
+          self._last_cellular_summary = out["summary"]
           return out
 
         out["sim_present"] = True
@@ -409,37 +435,36 @@ class Ka2(HardwareBase):
           out["technology"] = ninfo.get("technology")
           out["operator"] = ninfo.get("operator")
 
-        data_up = bool(sim.get("data_connected")) or state == "connected"
+        data_up = bool((sim or {}).get("data_connected")) or state == "connected"
         out["data_session_up"] = data_up
+        reg_state = str(self._modem_3gpp().get("registration-state", "")).lower()
 
-        if state == "failed":
+        # Keep UI status short and stable.
+        transient_states = {"unknown", "initializing", "initialising", "enabling", "enabled", "searching", "connecting", "disconnecting"}
+
+        if state in transient_states:
+          summary = "SIM not ready"
+        elif state == "failed":
           summary = "Modem error"
-        elif state == "unknown":
-          summary = "Modem state unknown"
         elif state == "locked":
-          summary = "SIM locked (PIN required)"
+          summary = "SIM locked"
         elif state in ("disabled", "disabling"):
-          summary = "SIM inserted — modem disabled"
-        elif state in ("initializing", "initialising", "enabling"):
-          summary = "SIM inserted — modem starting"
-        elif state == "searching":
-          summary = "SIM inserted — searching for network"
+          summary = "Modem disabled"
+        elif reg_state == "denied":
+          summary = "SIM rejected"
         elif state == "registered" and not data_up:
-          summary = "SIM inserted — registered, not activated"
-        elif state == "connecting":
-          summary = "SIM inserted — connecting data"
+          summary = "Registered, not active"
         elif state == "connected" or data_up:
-          tech = (ninfo or {}).get("technology") or "Cellular"
-          op = (ninfo or {}).get("operator") or ""
-          summary = f"Data session active ({tech}"
-          summary += f", {op}" if op else ""
-          summary += ")"
-        elif state == "disconnecting":
-          summary = "SIM inserted — disconnecting data"
+          summary = "Connected"
+          if (rates := self._modem_data_rates_bps(tx, rx)) is not None:
+            tx_bps, rx_bps = rates
+            summary += f" TX {tx_bps/1024:.1f} KB/s RX {rx_bps/1024:.1f} KB/s"
         else:
-          summary = f"SIM inserted — {state.replace('_', ' ')}"
+          summary = "SIM Not Ready"
 
         out["summary"] = summary
+        if state not in transient_states:
+          self._last_cellular_summary = summary
         return out
       except Exception:
         out["summary"] = "Unknown"
