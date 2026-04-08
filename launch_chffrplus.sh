@@ -85,7 +85,7 @@ function launch {
   export PYTHONPATH="$PWD"
 
   # hardware specific init
-  if [ -f /AGNOS ]; then
+  if [ -f /AGNOS ] || [ -f /KA2 ]; then
     agnos_init
   fi
 
