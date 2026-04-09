@@ -1,10 +1,10 @@
 [
   {
     "name": "rootfs",
-    "url": "https://web.kommu.ai/depot/upload/publicbox/rootfs-f1d0b11703a68f0a997f29bc8206e1d32fb234bf245387d3dda0e65afdf9c8d2.simg.xz",
-    "hash": "fc5eefc63c4d719c7943c3345990c979b111ba2a4e73c5a9bbac7713188c7804",
-    "hash_raw": "f1d0b11703a68f0a997f29bc8206e1d32fb234bf245387d3dda0e65afdf9c8d2",
-    "size": 8178892800,
+    "url": "https://web.kommu.ai/depot/upload/publicbox/rootfs-006a685b040c87feae282c389bdf5f06b9a2f0c13ce8861e98bfdfad5313478f.simg.xz",
+    "hash": "7c2efe004258686e2a7a0359f503ccac41cad8b67835ae190214642d5b3263b0",
+    "hash_raw": "006a685b040c87feae282c389bdf5f06b9a2f0c13ce8861e98bfdfad5313478f",
+    "size": 4777824256,
     "sparse": true,
     "full_check": false,
     "has_ab": true
