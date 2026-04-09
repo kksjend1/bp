@@ -14,6 +14,7 @@ from openpilot.system.hardware.ka2 import iwlist
 # Use nmcli/mmcli subprocesses instead of python-dbus to avoid
 # "malloc unaligned fastbin chunk detected" thread-unsafe C-library D-Bus errors.
 
+SD_CARD_PARTITION_DEVICE = "/dev/mmcblk1p1"
 NetworkType = log.DeviceState.NetworkType
 NetworkStrength = log.DeviceState.NetworkStrength
 
@@ -59,6 +60,38 @@ class Ka2(HardwareBase):
     self._modem_cache_ts: float = 0
     self._last_cellular_summary: str = "Unknown"
     self._last_usage_sample: tuple[float, int, int] | None = None
+
+  def _sd_inserted(self) -> bool:
+    try:
+      out = (subprocess.run(["lsblk", "-d", "-n", "-o", "NAME"], capture_output=True, text=True).stdout or "").strip()
+      return out and SD_CARD_PARTITION_DEVICE.rsplit("/", 1)[-1].replace("p1", "") in out.splitlines()
+    except Exception:
+      return False
+
+  def sd_status(self) -> str | None:
+    nf = "SD card not formatted"
+    try:
+      if not self._sd_inserted():
+        return "SD card not inserted"
+      if subprocess.run(["pgrep", "-x", "mkfs.ext4"], check=False).returncode == 0:
+        return "Formatting SD card"
+      return None if (subprocess.run(  # None if already formatted.
+        ["blkid", "-o", "value", "-s", "TYPE", SD_CARD_PARTITION_DEVICE],
+        capture_output=True, text=True
+      ).stdout or "").strip() == "ext4" else nf
+    except Exception:
+      return nf
+
+  def format_sd(self) -> bool:
+    from openpilot.common.swaglog import cloudlog
+    try:
+      subprocess.run(["sudo", "umount", SD_CARD_PARTITION_DEVICE], stderr=subprocess.DEVNULL, check=False)
+      subprocess.run(f"echo y | sudo mkfs.ext4 {SD_CARD_PARTITION_DEVICE}", shell=True, check=True)
+      cloudlog.info(f"Successfully formatted {SD_CARD_PARTITION_DEVICE} as ext4.")
+      return True
+    except Exception as e:
+      cloudlog.warning(f"Unexpected error while formatting SD: {e}")
+      return False
 
   def _run_nmcli(self, args, timeout=5) -> str:
     try:

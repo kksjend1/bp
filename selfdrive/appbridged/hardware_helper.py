@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 import time
 import threading
-
 from cereal import log
 from openpilot.system.hardware.ka2.hardware import Ka2
 
@@ -16,58 +15,61 @@ NETWORK_TYPES = {
   NetworkType.cell4G: "4G",
 }
 
-_ka2 = Ka2()
+class HardwareHelper:
+  # Provides a self-contained cache with refresh loop to ensure values stay current
+  def __init__(self, query_interval=QUERY_INTERVAL):
+    self._ka2 = Ka2()
+    self._lock = threading.Lock()
+    self._cached_network_type = NetworkType.none
+    self._cached_cellular_bundle = self._default_cellular_bundle()
+    self._cached_sd_status = None
+    self._query_interval = query_interval
+    threading.Thread(target=self._refresh_loop, daemon=True).start()
 
-_lock = threading.Lock()
-_cached_network_type = NetworkType.none
-_cached_cellular_bundle: dict | None = None
+  def _default_cellular_bundle(self) -> dict:
+    return {
+      "sim_present": False,
+      "data_session_up": False,
+      "modem_state": "unknown",
+      "technology": None,
+      "operator": None,
+      "wwan_tx_bytes": -1,
+      "wwan_rx_bytes": -1,
+      "summary": "Unknown",
+    }
 
+  def _refresh_loop(self) -> None:
+    while True:
+      try:
+        nt = self._ka2.get_network_type()
+      except Exception:
+        nt = NetworkType.none
+      try:
+        cb = self._ka2.get_cellular_display_status()
+      except Exception:
+        cb = self._default_cellular_bundle()
+      try:
+        sd = self._ka2.sd_status()
+      except Exception:
+        sd = None
+      with self._lock:
+        self._cached_network_type = nt
+        self._cached_cellular_bundle = cb
+        self._cached_sd_status = sd
+      time.sleep(self._query_interval)
 
-def _default_cellular_bundle() -> dict:
-  return {
-    "sim_present": False,
-    "data_session_up": False,
-    "modem_state": "unknown",
-    "technology": None,
-    "operator": None,
-    "wwan_tx_bytes": -1,
-    "wwan_rx_bytes": -1,
-    "summary": "Unknown",
-  }
+  def get_network_type(self) -> str:
+    with self._lock:
+      return NETWORK_TYPES.get(self._cached_network_type, "Unknown")
 
+  def get_sim_status(self) -> str:
+    with self._lock:
+      return self._cached_cellular_bundle.get("summary", "Unknown")
 
-def _refresh_loop() -> None:
-  global _cached_network_type, _cached_cellular_bundle
-  while True:
-    try:
-      nt = _ka2.get_network_type()
-    except Exception:
-      nt = NetworkType.none
-    try:
-      cb = _ka2.get_cellular_display_status()
-    except Exception:
-      cb = _default_cellular_bundle()
+  def get_sim_status_detail(self) -> dict:
+    with self._lock:
+      return dict(self._cached_cellular_bundle)
 
-    with _lock:
-      _cached_network_type = nt
-      _cached_cellular_bundle = cb
-
-    time.sleep(QUERY_INTERVAL)
-
-
-threading.Thread(target=_refresh_loop, daemon=True).start()
-
-
-def get_network_type():
-  with _lock:
-    return NETWORK_TYPES.get(_cached_network_type, "Unknown")
-
-
-def get_sim_status() -> str:
-  with _lock:
-    return (_cached_cellular_bundle or _default_cellular_bundle()).get("summary", "Unknown")
-
-
-def get_sim_status_detail() -> dict:
-  with _lock:
-    return dict(_cached_cellular_bundle or _default_cellular_bundle())
+  def get_sd_status(self) -> str | None:
+    with self._lock:
+      return self._cached_sd_status

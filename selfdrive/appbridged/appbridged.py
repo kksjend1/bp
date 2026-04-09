@@ -18,7 +18,7 @@ from openpilot.system.hardware import HARDWARE
 from opendbc.car.car_helpers import supported_cars
 from openpilot.common.features import Features
 from openpilot.selfdrive.appbridged.ble_helper import BLEBridge, ChunkReceiver
-from openpilot.selfdrive.appbridged.hardware_helper import get_network_type, get_sim_status, get_sim_status_detail
+from openpilot.selfdrive.appbridged.hardware_helper import HardwareHelper
 
 # BLE Constants
 MESSAGE_HZ = 16 # Expected message rate, must match app visualisation value
@@ -156,7 +156,7 @@ def quantize(o):
     return None if math.isnan(o) else round(o, 3)
   return o
 
-class Streamer:
+class AppBridge:
   """Handles visualisation and settings BLE streams."""
   def __init__(self, sm=None):
     self.ble = BLEBridge(local_name=BLE_NAME)
@@ -178,6 +178,7 @@ class Streamer:
     self.send_car_names_cnt = -1
     self.hotspot_enabled = False
     self.hotspot_ip = None
+    self.hw_helper = HardwareHelper()
 
   def scan_wifi(self):
     if hasattr(self, "wifiScanProcess"): # Avoid starting a new scan until the previous one finishes
@@ -283,10 +284,9 @@ class Streamer:
       f"Connecting to\n{attempt_ssid}" if (attempt_ssid := self.wifi_connect_attempt_ssid) else self.active_wlan_ssid
     sett['hotspotEnabled'] = self.hotspot_enabled
     sett['hotspotIp'] = self.hotspot_ip
-    sett['networkType'] = get_network_type()
-    sett['simStatus'] = get_sim_status()
-    sett['simStatusDetail'] = get_sim_status_detail()
-    sett['remainingDataUpload'] = f"{int(self.sm['uploaderState'].immediateQueueSize)} MB"
+    sett['networkType'] = self.hw_helper.get_network_type()
+    sett['simStatus'] = self.hw_helper.get_sim_status()
+    sett['remainingDataUpload'] = f"{int(self.sm['uploaderState'].immediateQueueSize)} MB" if (sd := self.hw_helper.get_sd_status()) is None else sd
 
     if 0 <= self.send_car_names_cnt < 3:
       sett['carNames'] = SUPPORTED_CARS
@@ -421,7 +421,7 @@ class Streamer:
       return None
     return c, m # Other message types, pass to next function
 
-  def streamd_thread(self):
+  def appbridged_thread(self):
     is_metric = None
     while True:
       (sm := self.sm).update(SM_UPDATE_INTERVAL)
@@ -474,7 +474,7 @@ class Streamer:
       rk.keep_time()
 
 def main():
-  Streamer().streamd_thread()
+  AppBridge().appbridged_thread()
 
 if __name__ == "__main__":
   main()
