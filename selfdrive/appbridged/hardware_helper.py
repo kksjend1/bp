@@ -66,10 +66,6 @@ class HardwareHelper:
     with self._lock:
       return self._cached_cellular_bundle.get("summary", "Unknown")
 
-  def get_sim_status_detail(self) -> dict:
-    with self._lock:
-      return dict(self._cached_cellular_bundle)
-
   def get_sd_status(self) -> str | None:
     with self._lock:
       return self._cached_sd_status
